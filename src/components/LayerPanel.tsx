@@ -61,6 +61,20 @@ export function LayerPanel() {
               >
                 <Icon name={l.visible ? 'eye' : 'eyeOff'} />
               </button>
+              <button
+                className={`layer-collision ${l.collision ? 'on' : ''}`}
+                title={
+                  l.collision
+                    ? '碰撞层已选：该层实心地形格参与碰撞并集（与显隐无关，点击取消）'
+                    : '设为碰撞层：该层中标记为实心的地形格进入碰撞烘焙（隐藏画面也不影响）'
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  store.setLayerCollision(l.id, !l.collision);
+                }}
+              >
+                <Icon name="shield" />
+              </button>
               <div className="layer-name">
                 {editingId === l.id ? (
                   <input
@@ -91,6 +105,7 @@ export function LayerPanel() {
                 )}
                 <div className="layer-meta">
                   {cellCount(l.id)} 格 · {l.visible ? `不透明度 ${Math.round(l.opacity * 100)}%` : '已隐藏'}
+                  {l.collision ? <span className="collision-tag">碰撞层</span> : null}
                   <br />
                   {boundsOf(l.id)}
                 </div>
@@ -166,6 +181,9 @@ export function LayerPanel() {
         <p className="atlas-hint">
           图层顺序、显隐与不透明度共同决定画面；邻居掩码只在同一图层、同一地形身份内计算，
           另一层的道路不会成为邻居。隐藏图层不参与 PNG 导出。
+          <br />
+          「盾」按钮把图层选为<strong>碰撞层</strong>：多个碰撞层的实心格取并集，
+          碰撞只认地形的「实心」标记与该选择，<strong>与眼睛显隐、不透明度、图集透明像素无关</strong>。
         </p>
       </div>
     </section>

@@ -7,8 +7,8 @@
 export type TerrainId = string;
 export type LayerId = string;
 
-/** 工具标识 */
-export type ToolId = 'brush' | 'rect' | 'erase' | 'pick' | 'inspect' | 'pan';
+/** 工具标识；play=方形角色碰撞试玩（画布点击/拖拽发出有理线段移动）。 */
+export type ToolId = 'brush' | 'rect' | 'erase' | 'pick' | 'inspect' | 'pan' | 'play';
 
 /** 一种地形的完整 16 项映射：mapping[mask] = 图集行优先贴片索引。 */
 export interface TerrainDef {
@@ -18,6 +18,12 @@ export interface TerrainDef {
   mapping: number[];
   /** UI 标识色（不参与渲染）。 */
   color: string;
+  /**
+   * 碰撞标记：true=该地形的格在选为碰撞层时为实心；false=可走。
+   * 碰撞只认这个作者标记与图层 collision 选择，与图集像素 alpha / 图层显隐无关。
+   * 旧工程导入时缺省为 false（可走）。
+   */
+  solid: boolean;
 }
 
 /** 一个有序透明图层；cells 的键为 `${x},${y}`，值为地形身份。 */
@@ -27,6 +33,11 @@ export interface LayerData {
   visible: boolean;
   /** 0..1，合成到主画布时的 globalAlpha。 */
   opacity: number;
+  /**
+   * 是否选为碰撞层：true 时该层中“实心地形”的格进入碰撞并集。
+   * 与 visible 完全独立——隐藏绘制层仍可作为碰撞层参与烘焙。旧工程缺省 false。
+   */
+  collision: boolean;
   cells: Record<string, TerrainId>;
 }
 
@@ -42,6 +53,29 @@ export interface AtlasInfo {
   dataUrl: string;
 }
 
+/** 有理坐标点的持久化形式（"7/4"、"1/2"、"1.75" 均可被 Rat.parse 精确还原）。 */
+export interface RatPointText {
+  x: string;
+  y: string;
+}
+
+/** 一条可重放的试玩移动：显式线段端点 + 可选期望（验收脚本）。 */
+export interface PlaytestScriptMove {
+  label?: string;
+  from: RatPointText;
+  to: RatPointText;
+  expectStop?: RatPointText;
+  expectBlocked?: boolean;
+  expectBlockingKeys?: string[];
+}
+
+/** 试玩会话随工程保存的状态：出生点、当前位置与演练脚本。 */
+export interface PlaytestPersistState {
+  spawn: RatPointText;
+  pos?: RatPointText;
+  script?: PlaytestScriptMove[];
+}
+
 /** 可序列化的工程文件（IndexedDB 记录与 .tileproj.json 同构）。 */
 export interface ProjectData {
   format: 'ortho-tile-scene';
@@ -53,6 +87,8 @@ export interface ProjectData {
   atlas: AtlasInfo;
   terrains: TerrainDef[];
   layers: LayerData[];
+  /** 可选：碰撞试玩的出生点与演练脚本；缺失时试玩面板用默认出生点。 */
+  playtest?: PlaytestPersistState;
 }
 
 export interface CellRef {

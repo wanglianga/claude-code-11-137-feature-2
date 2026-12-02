@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useStore } from '../editor/useStore';
 import { visibleCellRange, chunkCoord, CHUNK_SIZE, cellScreenRect } from '../core/coords';
 import { brushFootprint } from '../core/ops';
+import { drawPlaytestOverlay } from '../render/playtestOverlay';
 
 /**
  * 画布舞台：
@@ -178,6 +179,9 @@ export function CanvasStage() {
           }
         }
       }
+
+      // 碰撞试玩叠加：碰撞矩形 / 身体 / 请求线段 / 首接触 / 阻挡格来源 / 暂停横幅。
+      drawPlaytestOverlay(ctx, store, view, size.w, size.h);
     };
 
     const loop = (t: number) => {
@@ -209,7 +213,7 @@ export function CanvasStage() {
 
   const cursorClass = store.panning ? 'panning' : '';
   return (
-    <div className="stage-wrap" ref={wrapRef}>
+    <div className={`stage-wrap ${store.tool === 'play' ? 'play-mode' : ''}`} ref={wrapRef}>
       <canvas
         ref={canvasRef}
         className={`stage-canvas tool-${store.tool} ${cursorClass}`}

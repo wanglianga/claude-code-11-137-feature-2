@@ -134,16 +134,34 @@ export function TerrainPanel() {
               key={t.id}
               className={`terrain-chip ${t.id === activeTerrain.id ? 'active' : ''}`}
               onClick={() => store.setActiveTerrain(t.id)}
-              title={`${t.name}（绘制身份 ${t.id}）`}
+              title={`${t.name}（绘制身份 ${t.id}）${t.solid ? ' · 实心碰撞' : ' · 可走'}`}
             >
               <TileThumb index={t.mapping[15] ?? 0} size={26} className="terrain-swatch" />
               <span>
                 <span className="t-name" style={{ display: 'block' }}>{t.name}</span>
                 <span className="t-id">{t.id}</span>
               </span>
+              {t.solid ? (
+                <span className="terrain-solid-badge" title="该地形标记为实心：选为碰撞层时阻挡角色">
+                  <Icon name="shield" />
+                </span>
+              ) : null}
             </button>
           ))}
         </div>
+
+        <button
+          className={`solid-toggle ${activeTerrain.solid ? 'on' : ''}`}
+          onClick={() => store.setTerrainSolid(activeTerrain.id, !activeTerrain.solid)}
+          title="作者标记：实心地形的格在碰撞层中阻挡方形角色；可走地形不产生碰撞。与图集像素是否透明无关。"
+        >
+          <Icon name="shield" />
+          <span>
+            {activeTerrain.solid
+              ? `「${activeTerrain.name}」已标为实心 · 碰撞层中阻挡角色（点击改为可走）`
+              : `「${activeTerrain.name}」为可走 · 不产生碰撞（点击标为实心）`}
+          </span>
+        </button>
 
         <div className="mapping-current">
           <TileThumb index={currentIndex} size={44} className="big-tile" />

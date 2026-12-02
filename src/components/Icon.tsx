@@ -6,7 +6,8 @@ export type IconName =
   | 'undo' | 'redo' | 'save' | 'folder' | 'png' | 'json' | 'check'
   | 'help' | 'eye' | 'eyeOff' | 'plus' | 'trash' | 'copy'
   | 'up' | 'down' | 'close' | 'upload' | 'reset' | 'zoomIn' | 'zoomOut'
-  | 'fit' | 'play' | 'layers' | 'grid' | 'spark' | 'doc';
+  | 'fit' | 'play' | 'layers' | 'grid' | 'spark' | 'doc'
+  | 'shield' | 'download' | 'target' | 'warning' | 'step';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   brush: (
@@ -67,6 +68,11 @@ const PATHS: Record<IconName, React.ReactNode> = {
   grid: <><rect x="3" y="3" width="18" height="18" rx="1" /><line x1="9" y1="3" x2="9" y2="21" /><line x1="15" y1="3" x2="15" y2="21" /><line x1="3" y1="9" x2="21" y2="9" /><line x1="3" y1="15" x2="21" y2="15" /></>,
   spark: <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z" />,
   doc: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" /></>,
+  shield: <><path d="M12 3l8 3v6c0 5-3.5 8.2-8 9-4.5-.8-8-4-8-9V6z" /><path d="M9 12l2 2 4-4" /></>,
+  download: <><path d="M12 3v12" /><path d="M7 11l5 5 5-5" /><path d="M4 21h16" /></>,
+  target: <><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" /><path d="M12 1v3M12 20v3M1 12h3M20 12h3" /></>,
+  warning: <><path d="M12 3l9.5 17H2.5z" /><line x1="12" y1="10" x2="12" y2="14.5" /><circle cx="12" cy="17.2" r="0.6" fill="currentColor" /></>,
+  step: <><polygon points="6 4 16 12 6 20 6 4" /><line x1="19" y1="5" x2="19" y2="19" /></>,
 };
 
 export function Icon({ name, ...rest }: { name: IconName } & SVGProps<SVGSVGElement>) {

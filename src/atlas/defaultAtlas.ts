@@ -64,10 +64,10 @@ const PALETTES: Record<string, Palette> = {
 };
 
 const TERRAIN_META = [
-  { id: 'grass', name: '青草地', color: '#5ea84e' },
-  { id: 'dirt', name: '泥土路', color: '#b0824f' },
-  { id: 'stone', name: '石板路', color: '#9aa3ad' },
-  { id: 'water', name: '河水', color: '#3f7fb9' },
+  { id: 'grass', name: '青草地', color: '#5ea84e', solid: false },
+  { id: 'dirt', name: '泥土路', color: '#b0824f', solid: false },
+  { id: 'stone', name: '石板墙', color: '#9aa3ad', solid: true },
+  { id: 'water', name: '河水', color: '#3f7fb9', solid: false },
 ] as const;
 
 /** 构造某掩码对应的连通形状路径（中心圆 + 朝各连接方向的臂）。 */
@@ -298,6 +298,7 @@ export function createDefaultAtlas(): DefaultAtlasBundle {
       id: meta.id,
       name: meta.name,
       color: meta.color,
+      solid: meta.solid,
       // 默认布局：行内列号 == 掩码和。
       mapping: Array.from({ length: 16 }, (_, mask) => row * ATLAS_COLS + mask),
     };
@@ -404,11 +405,11 @@ export function createDemoProject(bundle: DefaultAtlasBundle): ProjectData {
     atlas: bundle.info,
     terrains: bundle.terrains.map((t) => ({ ...t, mapping: [...t.mapping] })),
     layers: [
-      { id: 'layer-grass-base', name: '草地基底', visible: true, opacity: 1, cells: grassCells },
-      { id: 'layer-water-pond', name: '河水塘', visible: true, opacity: 0.95, cells: waterCells },
-      { id: 'layer-stone-plaza', name: '石板广场', visible: true, opacity: 1, cells: stoneCells },
-      { id: 'layer-road-main', name: '泥土主干道', visible: true, opacity: 1, cells: roadCells },
-      { id: 'layer-crosscheck', name: '跨层同类验证（默认隐藏）', visible: false, opacity: 1, cells: crossLayerCells },
+      { id: 'layer-grass-base', name: '草地基底', visible: true, opacity: 1, collision: false, cells: grassCells },
+      { id: 'layer-water-pond', name: '河水塘', visible: true, opacity: 0.95, collision: false, cells: waterCells },
+      { id: 'layer-stone-plaza', name: '石板广场', visible: true, opacity: 1, collision: false, cells: stoneCells },
+      { id: 'layer-road-main', name: '泥土主干道', visible: true, opacity: 1, collision: false, cells: roadCells },
+      { id: 'layer-crosscheck', name: '跨层同类验证（默认隐藏）', visible: false, opacity: 1, collision: false, cells: crossLayerCells },
     ],
   };
 }

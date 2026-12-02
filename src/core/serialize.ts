@@ -2,9 +2,10 @@
 // 编辑来源只有：图层格 -> 地形身份、地形的 16 项映射表、图集资源。
 // 绝不在格数据里保存“当前接头索引/掩码”——那些是渲染期派生值。
 
-import type { AtlasInfo, LayerData, ProjectData, TerrainDef } from './types';
+import type { AtlasInfo, LayerData, PlaytestScriptMove, ProjectData, TerrainDef } from './types';
 import { validateMapping } from './masks';
 import { uid } from './model';
+import { Rat } from './collision/rat';
 
 export const PROJECT_FORMAT = 'ortho-tile-scene';
 export const PROJECT_FORMAT_VERSION = 1;
@@ -24,6 +25,7 @@ export function serializeProject(data: ProjectData): string {
       id: t.id,
       name: t.name,
       color: t.color,
+      solid: t.solid === true,
       mapping: [...t.mapping],
     })),
     layers: data.layers.map((l) => ({
@@ -31,10 +33,32 @@ export function serializeProject(data: ProjectData): string {
       name: l.name,
       visible: l.visible,
       opacity: l.opacity,
+      collision: l.collision === true,
       cells: { ...l.cells },
     })),
+    ...(data.playtest ? { playtest: serializePlaytest(data.playtest) } : {}),
   };
   return JSON.stringify(plain, null, 2);
+}
+
+/** 试玩持久化状态归一化为纯数据（有理坐标保留精确文本）。 */
+function serializePlaytest(p: NonNullable<ProjectData['playtest']>): Record<string, unknown> {
+  return {
+    spawn: { x: String(p.spawn.x), y: String(p.spawn.y) },
+    ...(p.pos ? { pos: { x: String(p.pos.x), y: String(p.pos.y) } } : {}),
+    ...(p.script
+      ? {
+          script: p.script.map((m) => ({
+            ...(m.label ? { label: m.label } : {}),
+            from: { x: String(m.from.x), y: String(m.from.y) },
+            to: { x: String(m.to.x), y: String(m.to.y) },
+            ...(m.expectStop ? { expectStop: { x: String(m.expectStop.x), y: String(m.expectStop.y) } } : {}),
+            ...(m.expectBlocked !== undefined ? { expectBlocked: m.expectBlocked } : {}),
+            ...(m.expectBlockingKeys?.length ? { expectBlockingKeys: [...m.expectBlockingKeys] } : {}),
+          })),
+        }
+      : {}),
+  };
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -108,6 +132,8 @@ export function parseProjectFile(text: string): ProjectData {
       id,
       name: typeof t.name === 'string' && t.name ? t.name : id,
       color: typeof t.color === 'string' ? t.color : '#888888',
+      // 旧版工程没有 solid 字段：默认全部可走，碰撞行为与旧画面编辑兼容。
+      solid: t.solid === true,
       mapping: [...t.mapping],
     });
   }
@@ -148,9 +174,13 @@ export function parseProjectFile(text: string): ProjectData {
       name: typeof l.name === 'string' && l.name ? l.name : `图层 ${i + 1}`,
       visible: typeof l.visible === 'boolean' ? l.visible : true,
       opacity,
+      // 旧版工程没有 collision 字段：默认不参与碰撞烘焙；显式 true 才是碰撞层。
+      collision: l.collision === true,
       cells,
     });
   }
+
+  const playtest = parsePlaytest(raw.playtest);
 
   return {
     format: PROJECT_FORMAT,
@@ -162,7 +192,51 @@ export function parseProjectFile(text: string): ProjectData {
     atlas,
     terrains,
     layers,
+    ...(playtest ? { playtest } : {}),
   };
+}
+
+/** 校验并还原试玩持久化状态；任何字段非法都忽略整个 playtest（不阻断工程打开）。 */
+function parsePlaytest(raw: unknown): ProjectData['playtest'] | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const pt = raw;
+  const parsePoint = (v: unknown): { x: string; y: string } | null => {
+    if (!isPlainObject(v)) return null;
+    if (typeof v.x !== 'string' || typeof v.y !== 'string') return null;
+    // 用 Rat.parse 验证可精确还原；非法则整个 playtest 丢弃。
+    try {
+      Rat.parse(v.x);
+      Rat.parse(v.y);
+    } catch {
+      return null;
+    }
+    return { x: v.x, y: v.y };
+  };
+  const spawn = parsePoint(pt.spawn);
+  if (!spawn) return undefined;
+  const out: NonNullable<ProjectData['playtest']> = { spawn };
+  const pos = parsePoint(pt.pos);
+  if (pos) out.pos = pos;
+  if (Array.isArray(pt.script)) {
+    const script: PlaytestScriptMove[] = [];
+    for (const m of pt.script) {
+      if (!isPlainObject(m)) continue;
+      const from = parsePoint(m.from);
+      const to = parsePoint(m.to);
+      if (!from || !to) continue;
+      const move: PlaytestScriptMove = { from, to };
+      if (typeof m.label === 'string') move.label = m.label;
+      const stop = parsePoint(m.expectStop);
+      if (stop) move.expectStop = stop;
+      if (typeof m.expectBlocked === 'boolean') move.expectBlocked = m.expectBlocked;
+      if (Array.isArray(m.expectBlockingKeys)) {
+        move.expectBlockingKeys = m.expectBlockingKeys.filter((k): k is string => typeof k === 'string');
+      }
+      script.push(move);
+    }
+    if (script.length > 0) out.script = script;
+  }
+  return out;
 }
 
 /** 触发浏览器下载文本文件。 */

@@ -34,6 +34,26 @@ import {
   type ProjectStorage,
 } from '../core/storage';
 import { serializeProject, parseProjectFile, downloadTextFile } from '../core/serialize';
+import { Rat, rv, type RatVec } from '../core/collision/rat';
+import {
+  buildCollisionBake,
+  diffBakeRebuild,
+  serializeCollisionBake,
+  type BakeRebuildReport,
+  type CollisionBake,
+} from '../core/collision/bake';
+import type { SweepResult } from '../core/collision/sweep';
+import { PlaytestSession, type ScriptRunReport } from '../core/collision/playtest';
+import {
+  ACCEPTANCE_SCRIPT,
+  ACCEPTANCE_SPAWN,
+  CANONICAL_FROM,
+  CANONICAL_TO,
+  createCollisionPlaygroundProject,
+  runCollisionDrill,
+  assertDrillReport,
+  type CollisionDrillReport,
+} from '../core/collision/scenario';
 
 export type ModalKind = null | 'projects' | 'export' | 'selftest' | 'help';
 
@@ -105,6 +125,23 @@ export class EditorStore {
   projectList: ProjectMeta[] = [];
   autosaveMeta: ProjectMeta | null = null;
   toast: Toast | null = null;
+
+  // ---- 碰撞烘焙与方形角色试玩 ----
+  /** 当前工程的碰撞烘焙（选中碰撞层实心格并集 + 精确合并矩形 + 格来源）。 */
+  collisionBake: CollisionBake | null = null;
+  /** 最近一次碰撞相关编辑的重建量（矩形 diff）。 */
+  collisionRebuild: BakeRebuildReport | null = null;
+  /** 碰撞演练指标报告（大块墙/长廊/单格孔的候选数、检查数、重建量）。 */
+  drillReport: CollisionDrillReport | null = null;
+  /** 方形角色试玩会话（有理坐标状态机）。 */
+  playSession: PlaytestSession = new PlaytestSession(rv(ACCEPTANCE_SPAWN.x, ACCEPTANCE_SPAWN.y));
+  /** 最近一次验收脚本重放报告（面板逐条展示）。 */
+  scriptRun: ScriptRunReport | null = null;
+  /** 画布上的试玩悬停目标（1/4 格吸附的有理点，供幽灵身体绘制）。 */
+  playHover: RatVec | null = null;
+  /** 为 true 时，下一次画布点击用于指定出生点而不是移动角色。 */
+  spawnPicking = false;
+  private playDragging = false;
 
   ready = false;
   initError: string | null = null;
@@ -221,11 +258,57 @@ export class EditorStore {
     this.hover = null;
     this.gesture = null;
     this.rectDraft = null;
+    // 碰撞状态随工程重建：烘焙只从 collision 图层选择 + terrain.solid 派生，
+    // 不读显隐/透明度/图集像素；试玩会话从工程保存的有理出生点恢复。
+    this.collisionBake = null;
+    this.collisionRebuild = null;
+    this.scriptRun = null;
+    this.playHover = null;
+    this.spawnPicking = false;
+    this.playDragging = false;
+    this.playSession = this.restorePlaySession(data);
+    this.rebuildCollisionBake('载入工程');
     // 活动图层默认取最顶层可见图层。
     const visibleTop = [...data.layers].reverse().find((l) => l.visible);
     this.activeLayerId = visibleTop?.id ?? data.layers[data.layers.length - 1]?.id ?? '';
     if (opts.fit !== false) this.fitView();
     this.emit();
+  }
+
+  /** 从工程 playtest 字段恢复试玩会话；缺省出生点为题目标准起点 (0,1/2)。 */
+  private restorePlaySession(data: ProjectData): PlaytestSession {
+    let spawn: RatVec = rv(ACCEPTANCE_SPAWN.x, ACCEPTANCE_SPAWN.y);
+    const pt = data.playtest;
+    if (pt?.spawn) {
+      try {
+        spawn = { x: Rat.parse(pt.spawn.x), y: Rat.parse(pt.spawn.y) };
+      } catch {
+        // 保存的坐标非法时回退默认出生点。
+      }
+    }
+    const session = new PlaytestSession(spawn);
+    if (pt?.pos) {
+      try {
+        session.pos = { x: Rat.parse(pt.pos.x), y: Rat.parse(pt.pos.y) };
+      } catch {
+        // 忽略非法当前位置。
+      }
+    }
+    return session;
+  }
+
+  /**
+   * 从当前模型重建碰撞烘焙，并把重建量记入 collisionRebuild。
+   * 任何碰撞相关编辑（格变化/碰撞层选择/地形实心标记/图层删除）后都调用；
+   * 随后重核角色，若当前位置被新墙覆盖则会话进入 invalid（暂停，不瞬移）。
+   */
+  private rebuildCollisionBake(reason: string, changedCells = 0): CollisionBake {
+    const prev = this.collisionBake;
+    const bake = buildCollisionBake(this.model.data);
+    this.collisionBake = bake;
+    this.collisionRebuild = diffBakeRebuild(prev, bake, reason, changedCells);
+    this.playSession.revalidate(bake);
+    return bake;
   }
 
   /** 新建空白工程（沿用内置虚构图集与全部地形定义）。 */
@@ -242,7 +325,7 @@ export class EditorStore {
       updatedAt: now,
       atlas: bundle.info,
       terrains: bundle.terrains.map((t) => ({ ...t, mapping: [...t.mapping] })),
-      layers: [{ id: uid('layer'), name: '图层 1', visible: true, opacity: 1, cells: {} }],
+      layers: [{ id: uid('layer'), name: '图层 1', visible: true, opacity: 1, collision: false, cells: {} }],
     };
     this.loadProjectData(data, { image: bundle.canvas, info: bundle.info }, { fit: true });
     this.setModal(null);
@@ -319,10 +402,11 @@ export class EditorStore {
 
   exportJson(): void {
     if (!this.model) return;
+    this.syncPlaytestPersist();
     const text = serializeProject(this.model.data);
     const safe = this.model.data.name.replace(/[^\w一-龥-]+/g, '_') || 'scene';
     downloadTextFile(`${safe}.tileproj.json`, text);
-    this.showToast('已导出 JSON（含地形身份、16 项映射与图集 dataURL）', 'ok');
+    this.showToast('已导出 JSON（含地形身份、16 项映射、图集、碰撞选择与试玩脚本）', 'ok');
   }
 
   async importJsonFile(file: File): Promise<void> {
@@ -474,6 +558,7 @@ export class EditorStore {
       this.activeLayerId = next?.id ?? '';
     }
     if (this.selected?.layerId === id) this.selected = null;
+    this.rebuildCollisionBake('删除图层');
     this.emit();
     this.scheduleAutosave();
   }
@@ -489,9 +574,38 @@ export class EditorStore {
     const copy = this.model.duplicateLayer(id);
     if (copy) {
       this.activeLayerId = copy.id;
+      // 副本通过展开继承 collision 标记；若原层是碰撞层，并集几何不变但格来源多一层。
+      this.rebuildCollisionBake('复制图层');
       this.emit();
       this.scheduleAutosave();
     }
+  }
+
+  /** 把图层设为/取消碰撞层。与 visible 完全独立：隐藏的绘制层仍可参与碰撞。 */
+  setLayerCollision(id: string, on: boolean): void {
+    const l = this.model.getLayer(id);
+    if (!l) return;
+    if (l.collision === on) return;
+    l.collision = on;
+    this.rebuildCollisionBake(on ? '图层选为碰撞层' : '图层取消碰撞层');
+    this.emit();
+    this.scheduleAutosave();
+    this.showToast(
+      on
+        ? `「${l.name}」已选为碰撞层：其中实心地形格取并集烘焙（图层显隐不影响碰撞）`
+        : `「${l.name}」已取消碰撞层`,
+      'ok',
+    );
+  }
+
+  /** 把地形标记为实心/可走；所有引用该地形的碰撞格立即重烤。 */
+  setTerrainSolid(id: string, solid: boolean): void {
+    const t = this.model.getTerrain(id);
+    if (!t || t.solid === solid) return;
+    t.solid = solid;
+    this.rebuildCollisionBake(solid ? `地形「${t.name}」标记实心` : `地形「${t.name}」标记可走`);
+    this.emit();
+    this.scheduleAutosave();
   }
 
   toggleLayerVisible(id: string): void {
@@ -635,6 +749,9 @@ export class EditorStore {
       total += keys.size;
     }
     this.lastDirtyMarked = total;
+    // 格集合变化（绘制/擦除/矩形/撤销/重做）后重烤碰撞并集；
+    // 单格挖孔会让合并矩形拆分，重建量由 collisionRebuild 记录。
+    this.rebuildCollisionBake('格编辑', changes.length);
   }
 
   // ---- 指针交互（CanvasStage 把 DOM 事件换算成 CSS 像素坐标后调用） ----
@@ -664,6 +781,11 @@ export class EditorStore {
       return;
     }
     if (e.button !== 0) return;
+
+    if (this.tool === 'play') {
+      this.playPointerDown(sx, sy);
+      return;
+    }
 
     if (this.tool === 'inspect') {
       this.selectCell(this.resolveInspectCell(cell));
@@ -700,6 +822,12 @@ export class EditorStore {
     const sy = e.clientY - rect.top;
     const cell = this.cellAt(sx, sy);
     this.hover = cell;
+
+    if (this.tool === 'play') {
+      this.playPointerMove(sx, sy);
+      return;
+    }
+
     const g = this.gesture;
 
     if (!g) {
@@ -729,6 +857,10 @@ export class EditorStore {
   }
 
   pointerUp(e: PointerEvent): void {
+    if (this.tool === 'play') {
+      this.playPointerUp();
+      return;
+    }
     const g = this.gesture;
     if (!g || g.pointerId !== e.pointerId) return;
     this.gesture = null;
@@ -766,6 +898,10 @@ export class EditorStore {
 
   /** 指针取消：笔划按已落内容入栈（保证模型与历史一致），矩形草稿丢弃。 */
   pointerCancel(e: PointerEvent): void {
+    if (this.tool === 'play') {
+      this.playPointerUp();
+      return;
+    }
     const g = this.gesture;
     if (!g || g.pointerId !== e.pointerId) return;
     this.gesture = null;
@@ -817,6 +953,193 @@ export class EditorStore {
       }
     }
     this.showToast('该格没有地形，无法拾取', 'error');
+  }
+
+  // ---- 碰撞烘焙与方形角色试玩 ----
+
+  /** 确保有当前烘焙（进入试玩/执行动作时兜底）。 */
+  private ensureBake(): CollisionBake | null {
+    if (!this.model) return null;
+    if (!this.collisionBake) this.rebuildCollisionBake('试玩前烘焙');
+    return this.collisionBake;
+  }
+
+  /** 屏幕 CSS 坐标 -> 1/4 格吸附的有理世界点（试玩点击/拖拽端点）。 */
+  private playWorldPoint(sx: number, sy: number): RatVec {
+    const wx = (sx - this.view.offsetX) / this.view.scale;
+    const wy = (sy - this.view.offsetY) / this.view.scale;
+    return { x: Rat.quarterSnap(wx), y: Rat.quarterSnap(wy) };
+  }
+
+  /** 画布按下：指定出生点模式下设置出生点；否则从当前位置向点击点发起一次精确扫掠。 */
+  playPointerDown(sx: number, sy: number): void {
+    if (!this.ready || !this.model) return;
+    const p = this.playWorldPoint(sx, sy);
+    this.playHover = p;
+    if (this.spawnPicking) {
+      this.spawnPicking = false;
+      this.playSetSpawnAt(p);
+      return;
+    }
+    this.playDragging = true;
+    this.playMoveToTarget(p);
+  }
+
+  /** 画布移动：悬停幽灵点更新；拖拽中每个指针位置都作为一条完整线段做连续扫掠（不采样）。 */
+  playPointerMove(sx: number, sy: number): void {
+    const p = this.playWorldPoint(sx, sy);
+    this.playHover = p;
+    if (this.playDragging) this.playMoveToTarget(p);
+  }
+
+  playPointerUp(): void {
+    this.playDragging = false;
+  }
+
+  /** 从当前角色位置向有理目标移动一次；invalid 暂停态拒绝移动且不瞬移。 */
+  playMoveToTarget(target: RatVec, strategy: 'cells' | 'merged' = 'merged'): SweepResult | null {
+    const bake = this.ensureBake();
+    if (!bake) return null;
+    if (this.playSession.status === 'invalid') {
+      this.showToast('角色已被新墙覆盖并暂停：请撤销/擦除新墙或重新指定合法出生点（不会自动瞬移）', 'error');
+      return this.playSession.last;
+    }
+    const result = this.playSession.moveTo(bake, target, strategy);
+    this.emit();
+    return result;
+  }
+
+  /** 方向键/按钮：沿轴移动整数格距离（有理）。 */
+  playNudge(dx: number, dy: number): void {
+    const cur = this.playSession.pos;
+    this.playMoveToTarget({ x: cur.x.add(Rat.of(dx)), y: cur.y.add(Rat.of(dy)) });
+  }
+
+  /** 面板有理坐标输入（支持 7/4、1.75、-1/2）。 */
+  playMoveByText(xText: string, yText: string): void {
+    try {
+      this.playMoveToTarget({ x: Rat.parse(xText), y: Rat.parse(yText) });
+    } catch (e) {
+      this.showToast(`坐标无法解析为有理数: ${(e as Error).message}`, 'error');
+    }
+  }
+
+  /** 切换“点击画布指定出生点”模式。 */
+  toggleSpawnPicking(): void {
+    this.spawnPicking = !this.spawnPicking;
+    this.emit();
+  }
+
+  /** 在指定有理点设置出生点（内部点拒绝，贴边合法）。 */
+  playSetSpawnAt(p: RatVec): void {
+    const bake = this.ensureBake();
+    if (!bake) return;
+    const r = this.playSession.setSpawn(p, bake);
+    if (r.ok) {
+      this.showToast(`出生点已设为 ${p.x.toString()}, ${p.y.toString()}（贴边合法；当前角色不瞬移）`, 'ok');
+    } else {
+      this.showToast(r.reason ?? '出生点非法', 'error');
+    }
+    this.emit();
+  }
+
+  /** 显式回到出生点（用户动作；出生点被墙覆盖时进入暂停而非瞬移）。 */
+  playResetToSpawn(): void {
+    const bake = this.ensureBake();
+    if (!bake) return;
+    this.playSession.resetToSpawn(bake);
+    this.emit();
+  }
+
+  /**
+   * 运行题目验收脚本（6 条显式有理线段），返回逐条报告；
+   * 同时把实时会话演示到第 1 条标准用例，使画布叠加显示 (7/4,1/2) 首接触。
+   */
+  playRunAcceptance(): ScriptRunReport | null {
+    const bake = this.ensureBake();
+    if (!bake) return null;
+    const report = PlaytestSession.runScript(bake, ACCEPTANCE_SCRIPT, 'merged');
+    this.scriptRun = report;
+    // 实时会话复现标准用例①，保证画布上的身体/请求段/首接触与面板一致。
+    this.playSession.placeAt(CANONICAL_FROM);
+    this.playSession.moveTo(bake, CANONICAL_TO, 'merged');
+    // 分步 placeAt 不经过 revalidate；用最终停留构型刷新暂停/有效状态。
+    this.playSession.revalidate(bake);
+    const passed = report.steps.filter((s) => s.pass).length;
+    if (report.allPass) {
+      this.showToast(`验收移动 ${passed}/${report.steps.length} 全部符合期望（含 (7/4,1/2) 标准停止点）`, 'ok');
+    } else {
+      const firstFail = report.steps.find((s) => !s.pass);
+      this.showToast(`验收脚本 ${passed}/${report.steps.length} 通过：${firstFail?.detail ?? '存在不符'}`, 'error');
+    }
+    this.emit();
+    return report;
+  }
+
+  /** 运行碰撞演练指标（大块墙/长廊/单格孔的候选形状、检查数、重建量）。 */
+  runCollisionDrillReport(): CollisionDrillReport | null {
+    try {
+      const report = runCollisionDrill();
+      assertDrillReport(report);
+      this.drillReport = report;
+      this.emit();
+      this.showToast('碰撞演练指标已生成：两路几何一致，挖孔/连桥重建量已记录', 'ok');
+      return report;
+    } catch (e) {
+      this.showToast(`碰撞演练失败: ${(e as Error).message}`, 'error');
+      return null;
+    }
+  }
+
+  /** 载入内置「碰撞试玩场」工程（含标准墙/角点/大块墙/长廊/单格孔与验收脚本）。 */
+  loadCollisionPlayground(): void {
+    const bundle = createDefaultAtlas();
+    this.atlasBundle = bundle;
+    const project = createCollisionPlaygroundProject(bundle);
+    this.loadProjectData(project, { image: bundle.canvas, info: bundle.info }, { fit: true });
+    this.setTool('play');
+    // 演练指标（独立同构场景计算）与验收脚本（当前工程烘焙）立即产出。
+    this.drillReport = runCollisionDrill();
+    try {
+      assertDrillReport(this.drillReport);
+    } catch {
+      // 指标断言失败不阻断载入，面板仍展示实际数字。
+    }
+    this.playRunAcceptance();
+    this.showToast('已载入碰撞试玩场：点画布/方向键移动角色，或在右侧重放验收脚本', 'ok');
+    // 与 loadDemoProject/loadProject 一致：载入即防抖写入自动保存，刷新/重开可恢复同一碰撞工程。
+    this.scheduleAutosave();
+  }
+
+  /** 导出当前碰撞烘焙 JSON（保格来源 + 合并矩形 + 查询接口可重建）。 */
+  exportCollisionBake(): void {
+    const bake = this.ensureBake();
+    if (!bake) return;
+    const text = serializeCollisionBake(bake);
+    const safe = this.model.data.name.replace(/[^\w一-龥-]+/g, '_') || 'scene';
+    downloadTextFile(`${safe}.collision-bake.json`, text, 'application/json');
+    this.showToast(`已导出碰撞烘焙：${bake.build.solidCellCount} 实心格 / ${bake.rects.length} 精确矩形（含格来源）`, 'ok');
+  }
+
+  /** 把当前试玩出生点/位置同步进工程 JSON（导出后重载可恢复同一演练状态）。 */
+  private syncPlaytestPersist(): void {
+    if (!this.model) return;
+    const s = this.playSession;
+    const existing = this.model.data.playtest;
+    this.model.data.playtest = {
+      spawn: { x: s.spawn.x.toString(), y: s.spawn.y.toString() },
+      pos: { x: s.pos.x.toString(), y: s.pos.y.toString() },
+      ...(existing?.script ? { script: existing.script } : {}),
+    };
+  }
+
+  /** 最近一次扫掠结果（画布叠加与面板读数用）。 */
+  get lastSweep(): SweepResult | null {
+    return this.playSession.last;
+  }
+
+  get collisionStatus(): 'ready' | 'invalid' {
+    return this.playSession.status;
   }
 
   // ---- 帧渲染 ----

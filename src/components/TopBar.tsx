@@ -10,6 +10,7 @@ const TOOLS: Array<{ id: ToolId; icon: IconName; label: string; key: string; tit
   { id: 'erase', icon: 'eraser', label: '擦除', key: 'E', title: '擦除（邻格接头自动重算）(E)' },
   { id: 'pick', icon: 'pick', label: '拾取', key: 'I', title: '拾取格内地形身份 (I)' },
   { id: 'pan', icon: 'pan', label: '平移', key: 'H', title: '平移视图（也可右键/中键/空格拖拽）(H)' },
+  { id: 'play', icon: 'play', label: '碰撞试玩', key: 'P', title: '方形角色碰撞试玩：有理坐标 + 连续扫掠（P）' },
 ];
 
 export function TopBar() {

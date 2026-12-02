@@ -26,7 +26,7 @@ export function nowIso(): string {
 }
 
 export function createLayer(name: string, cells: Record<string, string> = {}): LayerData {
-  return { id: uid('layer'), name, visible: true, opacity: 1, cells };
+  return { id: uid('layer'), name, visible: true, opacity: 1, collision: false, cells };
 }
 
 export class SceneModel {

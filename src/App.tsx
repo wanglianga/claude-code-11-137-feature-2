@@ -6,19 +6,21 @@ import { LayerPanel } from './components/LayerPanel';
 import { TerrainPanel } from './components/TerrainPanel';
 import { InspectorPanel } from './components/InspectorPanel';
 import { StatsPanel } from './components/StatsPanel';
+import { PlaytestPanel } from './components/PlaytestPanel';
 import { ExportDialog } from './components/ExportDialog';
 import { ProjectsDialog } from './components/ProjectsDialog';
 import { SelfTestDialog } from './components/SelfTestDialog';
 import { HelpDialog } from './components/HelpDialog';
 import { Icon } from './components/Icon';
 
-const TOOL_KEYS: Record<string, 'inspect' | 'brush' | 'rect' | 'erase' | 'pick' | 'pan'> = {
+const TOOL_KEYS: Record<string, 'inspect' | 'brush' | 'rect' | 'erase' | 'pick' | 'pan' | 'play'> = {
   v: 'inspect',
   b: 'brush',
   r: 'rect',
   e: 'erase',
   i: 'pick',
   h: 'pan',
+  p: 'play',
 };
 
 function isEditableTarget(t: EventTarget | null): boolean {
@@ -63,6 +65,21 @@ export function App() {
         return;
       }
       if (mod || e.altKey) return;
+
+      // 试玩工具下的方向键 / WASD：每次按键发出一条 1 格有理线段。
+      if (store.tool === 'play') {
+        const nudge: Record<string, [number, number]> = {
+          ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+          w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0],
+        };
+        const mv = nudge[e.key];
+        if (mv) {
+          e.preventDefault();
+          store.playNudge(mv[0], mv[1]);
+          return;
+        }
+      }
+
       const tool = TOOL_KEYS[e.key.toLowerCase()];
       if (tool) {
         store.setTool(tool);
@@ -106,7 +123,8 @@ export function App() {
 
         <CanvasStage />
 
-        <aside className="panel panel-right">
+        <aside className={`panel panel-right ${store.tool === 'play' ? 'panel-right-play' : ''}`}>
+          {store.tool === 'play' && <PlaytestPanel />}
           <InspectorPanel />
           <StatsPanel />
         </aside>

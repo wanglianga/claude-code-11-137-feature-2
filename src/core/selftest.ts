@@ -12,6 +12,18 @@ import { planStrokeSegment, planRect } from './ops';
 import { serializeProject, parseProjectFile } from './serialize';
 import { MemoryStorage } from './storage';
 import { createDemoProject } from '../atlas/defaultAtlas';
+import { buildCollisionBake, serializeCollisionBake, parseCollisionBake } from './collision/bake';
+import { createBakeQuery } from './collision/sweep';
+import { PlaytestSession, sameScriptPositions } from './collision/playtest';
+import {
+  ACCEPTANCE_SCRIPT,
+  CANONICAL_FROM,
+  CANONICAL_TO,
+  LAYER_MAIN,
+  createCollisionDrillProject,
+  runCollisionDrill,
+  assertDrillReport,
+} from './collision/scenario';
 
 export interface SelfTestResult {
   id: string;
@@ -31,8 +43,8 @@ function makeFixture(): ProjectData {
     dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   };
   const terrains: TerrainDef[] = [
-    { id: 'road', name: '测试路', color: '#b0824f', mapping: identityMapping(0) },
-    { id: 'grass', name: '测试草', color: '#5ea84e', mapping: Array.from({ length: 16 }, () => 0) },
+    { id: 'road', name: '测试路', color: '#b0824f', solid: false, mapping: identityMapping(0) },
+    { id: 'grass', name: '测试草', color: '#5ea84e', solid: false, mapping: Array.from({ length: 16 }, () => 0) },
   ];
   return {
     format: 'ortho-tile-scene',
@@ -43,7 +55,7 @@ function makeFixture(): ProjectData {
     updatedAt: '2026-01-01T00:00:00.000Z',
     atlas,
     terrains,
-    layers: [{ id: 'L1', name: '层一', visible: true, opacity: 1, cells: {} }],
+    layers: [{ id: 'L1', name: '层一', visible: true, opacity: 1, collision: false, cells: {} }],
   };
 }
 
@@ -130,7 +142,7 @@ const SCENARIOS: Array<{ id: string; name: string; run: Scenario }> = [
     name: '跨图层的同类格不算邻居（有序透明图层各自求接头）',
     run: () => {
       const data = makeFixture();
-      data.layers.push({ id: 'L2', name: '层二', visible: true, opacity: 1, cells: {} });
+      data.layers.push({ id: 'L2', name: '层二', visible: true, opacity: 1, collision: false, cells: {} });
       const model = new SceneModel(data);
       model.commitBatch('L1', new Map([['0,0', 'road'], ['0,-1', 'road']]));
       model.commitBatch('L2', new Map([['0,0', 'road'], ['1,0', 'road']]));
@@ -315,10 +327,10 @@ const SCENARIOS: Array<{ id: string; name: string; run: Scenario }> = [
           dataUrl: 'data:image/png;base64,AAAA',
         },
         terrains: [
-          { id: 'grass', name: '青草地', color: '#5ea84e', mapping: Array.from({ length: 16 }, (_, m) => m) },
-          { id: 'dirt', name: '泥土路', color: '#b0824f', mapping: Array.from({ length: 16 }, (_, m) => 16 + m) },
-          { id: 'stone', name: '石板路', color: '#9aa3ad', mapping: Array.from({ length: 16 }, (_, m) => 32 + m) },
-          { id: 'water', name: '河水', color: '#3f7fb9', mapping: Array.from({ length: 16 }, (_, m) => 48 + m) },
+          { id: 'grass', name: '青草地', color: '#5ea84e', solid: false, mapping: Array.from({ length: 16 }, (_, m) => m) },
+          { id: 'dirt', name: '泥土路', color: '#b0824f', solid: false, mapping: Array.from({ length: 16 }, (_, m) => 16 + m) },
+          { id: 'stone', name: '石板墙', color: '#9aa3ad', solid: true, mapping: Array.from({ length: 16 }, (_, m) => 32 + m) },
+          { id: 'water', name: '河水', color: '#3f7fb9', solid: false, mapping: Array.from({ length: 16 }, (_, m) => 48 + m) },
         ],
       };
       const project = createDemoProject(bundle);
@@ -357,6 +369,117 @@ const SCENARIOS: Array<{ id: string; name: string; run: Scenario }> = [
       const cross = model.requireLayer('layer-crosscheck');
       if (cross.visible) throw new Error('跨层验证层应默认隐藏');
       return '擦除 (0,16) 后邻格掩码 10→8/2，跨块脏键齐备；演示工程 4×16 映射完整';
+    },
+  },
+  {
+    id: 'collision-drill-metrics',
+    name: '碰撞烘焙演练：(7/4,1/2) 标准停止 · 角点接触 · 两路等价 · 候选/检查数与重建量',
+    run: () => {
+      const report = runCollisionDrill();
+      assertDrillReport(report); // 内含全部硬指标断言，失败即抛错
+      return report.lines.join('；');
+    },
+  },
+  {
+    id: 'collision-persistence-replay',
+    name: '碰撞配置与验收脚本随 JSON/烘焙产物往返，重载后同一组移动位置相同',
+    run: () => {
+      const project = createCollisionDrillProject();
+      const bakeA = buildCollisionBake(project);
+      const reportA = PlaytestSession.runScript(bakeA, ACCEPTANCE_SCRIPT, 'merged');
+      if (!reportA.allPass) {
+        throw new Error(`初始验收脚本未全过: ${reportA.steps.filter((s) => !s.pass).map((s) => s.detail).join('；')}`);
+      }
+      // 工程 JSON 往返：collision/solid/playtest.script 都要保留。
+      const text = serializeProject(project);
+      if (!/"collision"\s*:\s*true/.test(text)) throw new Error('导出 JSON 缺少图层 collision 选择');
+      if (!/"solid"\s*:\s*true/.test(text)) throw new Error('导出 JSON 缺少地形 solid 标记');
+      const parsed = parseProjectFile(text);
+      if (!parsed.playtest?.script || parsed.playtest.script.length !== ACCEPTANCE_SCRIPT.length) {
+        throw new Error('验收移动脚本未随工程 JSON 保存');
+      }
+      const bakeB = buildCollisionBake(parsed);
+      const reportB = PlaytestSession.runScript(bakeB, parsed.playtest.script, 'merged');
+      if (!sameScriptPositions(reportA, reportB)) throw new Error('工程重载后重放同一组移动的位置/阻挡格不一致');
+      // 烘焙产物自身序列化/重载后，查询接口给出相同标准结果。
+      const bakeC = parseCollisionBake(serializeCollisionBake(bakeA));
+      const r = createBakeQuery(bakeC).sweep(CANONICAL_FROM, CANONICAL_TO);
+      if (r.stop.x.toString() !== '7/4' || r.stop.y.toString() !== '1/2') {
+        throw new Error(`重载烘焙查询标准移动停止点错误: ${r.stop.toString()}`);
+      }
+      if ((r.contact?.blockingCells.map((c) => c.key).join() ?? '') !== '2,0') {
+        throw new Error('重载烘焙的阻挡格来源不是 2,0');
+      }
+      // 旧版工程（无 collision/solid 字段）可打开且缺省为“非碰撞层 + 可走”。
+      const legacy = JSON.parse(serializeProject(makeFixture())) as Record<string, unknown>;
+      const l0 = (legacy.layers as Array<Record<string, unknown>>)[0];
+      const t0 = (legacy.terrains as Array<Record<string, unknown>>)[0];
+      delete l0.collision;
+      delete t0.solid;
+      const legacyParsed = parseProjectFile(JSON.stringify(legacy));
+      if (legacyParsed.layers[0].collision !== false || legacyParsed.terrains[0].solid !== false) {
+        throw new Error('旧工程缺少碰撞字段时应缺省为 false');
+      }
+      return '工程 JSON 与烘焙 JSON 双往返；6 条移动重放位置完全一致；旧工程字段缺省兼容';
+    },
+  },
+  {
+    id: 'collision-selection-independence',
+    name: '碰撞只认碰撞层选择+实心标记：隐藏层/换图集不影响；多层层来源并集；撤销开孔恢复',
+    run: () => {
+      const project = createCollisionDrillProject();
+      const bakeVisible = buildCollisionBake(project);
+      // 1) 隐藏所有碰撞层（眼睛关闭）——碰撞几何必须逐矩形一致。
+      for (const l of project.layers) l.visible = false;
+      const bakeHidden = buildCollisionBake(project);
+      const sig = (b: ReturnType<typeof buildCollisionBake>) =>
+        JSON.stringify(b.rects.map((r) => [r.id, r.x0, r.y0, r.x1, r.y1]).sort());
+      if (sig(bakeHidden) !== sig(bakeVisible) || bakeHidden.build.solidCellCount !== bakeVisible.build.solidCellCount) {
+        throw new Error('隐藏碰撞层后烘焙几何发生变化（显隐偷偷更改了碰撞许可）');
+      }
+      // 2) 替换图集 dataUrl（模拟透明像素/换图）——碰撞不读像素，几何不变。
+      project.atlas.dataUrl =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const bakeAtlas = buildCollisionBake(project);
+      if (sig(bakeAtlas) !== sig(bakeVisible)) throw new Error('图集变化影响了碰撞（碰撞不应依赖像素 alpha）');
+
+      // 3) 多个选中碰撞层同格取并集，来源全部保留；对角两格不得用跨洞大包围盒合并。
+      const multi = makeFixture();
+      multi.terrains[0].solid = true; // road 实心
+      multi.layers[0].collision = true;
+      multi.layers[0].cells['3,3'] = 'road';
+      multi.layers.push({ id: 'L2', name: '碰撞层二', visible: true, opacity: 1, collision: true, cells: { '3,3': 'road', '4,4': 'road' } });
+      const bakeMulti = buildCollisionBake(multi);
+      const src33 = bakeMulti.cells['3,3'];
+      if (!src33 || src33.length !== 2) throw new Error(`同格被两个碰撞层贡献时应保留 2 个来源，实际 ${src33?.length ?? 0}`);
+      if (!bakeMulti.cells['4,4']) throw new Error('第二层独有格 (4,4) 未进入并集');
+      if (bakeMulti.rects.length !== 2) {
+        throw new Error(`对角两实心格应精确合并为 2 个 1×1 矩形，实际 ${bakeMulti.rects.length}: ${bakeMulti.rects.map((r) => r.id).join(',')}`);
+      }
+      if (bakeMulti.rects.some((r) => r.x0 === 3 && r.y0 === 3 && r.x1 === 5 && r.y1 === 5)) {
+        throw new Error('出现了跨越空格 (3,4)/(4,3) 的大包围盒冒充合并');
+      }
+
+      // 4) 撤销刚挖开的单格孔：矩形拆分恢复为完整墙块。
+      const model = new SceneModel(project);
+      const history = new HistoryStack();
+      const changes = model.commitBatch(LAYER_MAIN, new Map([['55,4', null]]));
+      history.push({ label: '挖单格孔', changes, layerIds: [LAYER_MAIN] });
+      const bakeHole = buildCollisionBake(project);
+      if (bakeHole.rects.length !== 12) throw new Error(`挖孔后应为 12 矩形，实际 ${bakeHole.rects.length}`);
+      const undoEntry = history.popUndo();
+      if (!undoEntry) throw new Error('撤销栈为空');
+      model.applyChanges(undoEntry.changes, 'undo');
+      const bakeUndo = buildCollisionBake(project);
+      if (bakeUndo.rects.length !== 9 || !bakeUndo.cells['55,4']) {
+        throw new Error(`撤销开孔后应恢复 9 矩形且 (55,4) 回归，实际 ${bakeUndo.rects.length}`);
+      }
+      const redoEntry = history.popRedo();
+      if (!redoEntry) throw new Error('重做栈为空');
+      model.applyChanges(redoEntry.changes, 'redo');
+      const bakeRedo = buildCollisionBake(project);
+      if (bakeRedo.rects.length !== 12) throw new Error(`重做挖孔后应回到 12 矩形，实际 ${bakeRedo.rects.length}`);
+      return '隐藏层/换图集几何不变；同格 2 来源保留；对角格 2 矩形无跨洞盒；挖孔撤销 12→9、重做 9→12';
     },
   },
 ];

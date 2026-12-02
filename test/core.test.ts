@@ -13,13 +13,13 @@ import { computeMask } from '../src/core/masks';
 import { SceneModel } from '../src/core/model';
 import { planRect } from '../src/core/ops';
 
-test('全部核心自检场景通过（负坐标/掩码/跨层/批量/撤销/脏块/映射/序列化/存储/演示工程）', async () => {
+test('全部核心自检场景通过（负坐标/掩码/跨层/批量/撤销/脏块/映射/序列化/存储/演示工程/碰撞烘焙扫掠）', async () => {
   const results = await runCoreSelfTests();
   for (const r of results) {
     console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.id}  — ${r.detail}`);
     assert.ok(r.ok, `自检场景 ${r.id} 失败: ${r.detail}`);
   }
-  assert.equal(results.length, 12);
+  assert.equal(results.length, 15);
 });
 
 test('zoomAt 以光标为锚点且负坐标落格正确', () => {
@@ -44,8 +44,8 @@ test('大矩形批量提交 + 四邻脏块数量合理', () => {
     createdAt: '',
     updatedAt: '',
     atlas: { name: 'a', cols: 16, rows: 1, tileSize: 8, dataUrl: 'data:image/png;base64,AA==' },
-    terrains: [{ id: 'r', name: 'r', color: '#000', mapping: Array.from({ length: 16 }, (_, i) => i) }],
-    layers: [{ id: 'L', name: 'L', visible: true, opacity: 1, cells: {} }],
+    terrains: [{ id: 'r', name: 'r', color: '#000', solid: false, mapping: Array.from({ length: 16 }, (_, i) => i) }],
+    layers: [{ id: 'L', name: 'L', visible: true, opacity: 1, collision: false, cells: {} }],
   };
   const model = new SceneModel(data);
   const targets = planRect({ x: -40, y: -40 }, { x: 39, y: 39 }, 'r'); // 80x80
